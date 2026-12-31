@@ -52,7 +52,7 @@ exit /b
 $ErrorActionPreference = 'Stop'
 trap { Write-Host ''; Write-Host "Something went wrong: $_" -ForegroundColor Red; Write-Host ($_.InvocationInfo.PositionMessage) -ForegroundColor DarkGray; Read-Host 'Press Enter to close' | Out-Null; exit 1 }
 $Version = 8
-$Build = '8.82'   # shown in the panel and the console: raise it with every change you hand out
+$Build = '8.83'   # shown in the panel and the console: raise it with every change you hand out
 $UpdVerUrl = 'https://evefrontierplanner.com/efp-link-version.json'; $UpdCmdUrl = 'https://evefrontierplanner.com/efp-link.cmd'
 # Updates are signed on the maker's PC (a key Windows keeps there, which can't be copied out). The Update button only
 # installs a download whose signature matches this public key, so a hacked website or repo can't push a bad copy.
@@ -1253,7 +1253,7 @@ function Data-Readme {
         '  efp_pilot_log.txt        travel, mining and courier steps',
         '',
         'Made only when something is checked (safe to delete):',
-        '  efp_ship_dump.json, efp_dock_dump.json, efp_dock_dump_prev.json, efp_dock_ports.json',
+        '  efp_ship_dump.json, efp_dock_dump.json, efp_dock_dump_prev.json, efp_dock_ports.json, efp_pve_dump.json',
         '',
         'Also used: %LOCALAPPDATA%\EFP\character.txt (the character EFP Link reads).',
         '',
@@ -2337,7 +2337,7 @@ function Map-Travel {
     $script:wantTravel = @{ route = $route; dest = $null }
 }
 # ---- PvE list and the dock list (reads only)
-$script:pveList = @(); $script:dockList = @(); $script:pveAt = $null
+$script:pveList = @(); $script:dockList = @(); $script:pveAt = $null; $script:npcGrp = @{}; $script:plGrp = @{}
 function Dock-List([switch]$Quiet) {
     try {
         $objs = Near-Objects
@@ -2357,7 +2357,7 @@ function Dock-List([switch]$Quiet) {
 function Pve-List {
     try {
         $P = $script:panel.Tag; $objs = Near-Objects; $script:pveAt = Get-Date
-        $ships = @(); $rs = Read-One 'list_ships' @{}; if ($rs.ok) { $ships = @(@($rs.data)[0].ships | Where-Object { $_ -and $_.npc }) }
+        $all = @(); $rs = Read-One 'list_ships' @{}; if ($rs.ok) { $all = @(@(@($rs.data)[0].ships) | Where-Object { $_ }) }; $ships = @($all | Where-Object { $_.npc })
         $L = @()
         foreach ($s in $ships) { $L += [pscustomobject]@{ name = [string]$s.name; kind = 'NPC ship'; distance = [double]$s.distance; ball_id = [string]$s.ball_id; hot = [bool]($s.attacking_me -or $s.targeting_me) } }
         foreach ($o in $objs) {
@@ -2371,13 +2371,24 @@ function Pve-List {
         foreach ($x in $L) { $o = $ov[$x.ball_id]; if ($o) {
             if (-not $x.name) { $x.name = $(if ($o.name) { [string]$o.name } else { [string]$o.type_name }) } elseif ($x.kind -eq 'NPC ship' -and $o.type_name -and $x.name -notmatch [regex]::Escape([string]$o.type_name)) { $x.name = "$($x.name) ($($o.type_name))" }
             $x | Add-Member -NotePropertyName az -NotePropertyValue $o.azimuth -Force; $x | Add-Member -NotePropertyName el -NotePropertyValue $o.elevation -Force } }
+        # list_ships has only the ships your client has drawn (loaded) so far; the overview labels ships further out too. Learn which
+        # overview groups are NPCs (from ships list_ships marks npc) and which are players' hulls, then add the NPCs the overview
+        # has that list_ships doesn't: marked "not loaded yet" (lock and fire need them loaded: fly or cast closer)
+        $seen = @{}; foreach ($s in $all) { $b = [string]$s.ball_id; $seen[$b] = 1; $o = $ov[$b]; if ($o -and $o.group_name) { if ($s.npc) { $script:npcGrp[[string]$o.group_name] = 1 } else { $script:plGrp[[string]$o.group_name] = 1 } } }
+        if ($ro.ok) { $oa = @(@(@($ro.data)[0].objects) | Where-Object { $_ }); $nsh = 0; try { $nsh = [int]@($ro.data)[0].ships } catch {}
+            for ($i = 0; $i -lt $oa.Count; $i++) { $o = $oa[$i]; $b = [string]$o.ball_id; if ($seen.ContainsKey($b)) { continue }; $g = [string]$o.group_name
+                $isN = $script:npcGrp.ContainsKey($g); $isShip = $i -lt $nsh
+                if (-not $isN -and (-not $isShip -or $script:plGrp.ContainsKey($g))) { continue }
+                $L += [pscustomobject]@{ name = "$(if ($o.name) { [string]$o.name } else { [string]$o.type_name }) - not loaded yet"; kind = $(if ($isN) { 'NPC ship' } else { 'Ship ?' }); distance = [double]$o.distance; ball_id = $b; hot = $false; far = $true; az = $o.azimuth; el = $o.elevation } } }
+        # what the game listed, for checking when the list looks wrong (overwritten each refresh, in the EFP Link folder)
+        try { ConvertTo-Json -Depth 8 -Compress -InputObject ([ordered]@{ when = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); list_ships = $rs; list_overview = $ro; npc_groups = @($script:npcGrp.Keys); player_groups = @($script:plGrp.Keys) }) | Set-Content -LiteralPath (Join-Path $dl 'efp_pve_dump.json') -Encoding UTF8 } catch {}
         $script:pveList = @($L | Sort-Object distance)
         $v = $P.eList; $v.BeginUpdate(); $v.Items.Clear()
         foreach ($x in $script:pveList) { $it = New-Object System.Windows.Forms.ListViewItem($(if ($x.name) { $x.name } else { '(no name)' })); [void]$it.SubItems.Add($x.kind + $(if ($x.hot) { ' !' })); [void]$it.SubItems.Add((Panel-Dist $x.distance)); [void]$it.SubItems.Add($(if ($null -ne $x.az) { '{0:N0} / {1:N0}' -f [double]$x.az, [double]$x.el } else { '' }))
-            if ($x.kind -eq 'NPC ship') { $it.ForeColor = [System.Drawing.ColorTranslator]::FromHtml($(if ($x.hot) { '#ff6b61' } else { '#ffb86b' })) }; Mark-Paint $it $x; [void]$v.Items.Add($it) }
+            if ($x.kind -eq 'NPC ship' -or $x.kind -eq 'Ship ?') { $it.ForeColor = [System.Drawing.ColorTranslator]::FromHtml($(if ($x.hot) { '#ff6b61' } elseif ($x.far) { '#b9906a' } else { '#ffb86b' })) }; Mark-Paint $it $x; [void]$v.Items.Add($it) }
         $v.EndUpdate()
-        $nN = @($script:pveList | Where-Object { $_.kind -eq 'NPC ship' }).Count; $nL = $script:pveList.Count - $nN
-        $P.eInfo.Text = "NPC ships: $nN$(if (@($script:pveList | Where-Object { $_.hot }).Count) { ' (some are targeting you: !)' }) - wrecks and containers: $nL. Loot all flies alongside and takes everything into your cargo. Salvaging wrecks isn't offered to programs yet."
+        $nN = @($script:pveList | Where-Object { $_.kind -eq 'NPC ship' -or $_.kind -eq 'Ship ?' }).Count; $nF = @($script:pveList | Where-Object { $_.far }).Count; $nL = $script:pveList.Count - $nN
+        $P.eInfo.Text = "NPC ships: $nN$(if ($nF) { " ($nF not loaded yet: fly or cast closer to lock them)" })$(if (@($script:pveList | Where-Object { $_.hot }).Count) { ' (some are targeting you: !)' }) - wrecks and containers: $nL. Loot all flies alongside and takes everything into your cargo. Salvaging wrecks isn't offered to programs yet."
     } catch { try { $script:panel.Tag.eList.EndUpdate() } catch {}; Say "PvE list: $_" 'Yellow' }
 }
 function Pve-Sel { $v = $script:panel.Tag.eList; if (-not $v.SelectedItems.Count) { Say 'Pick something in the list first' 'Yellow'; return $null }; return @($script:pveList)[$v.SelectedIndices[0]] }
