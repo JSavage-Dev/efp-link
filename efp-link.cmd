@@ -52,7 +52,7 @@ exit /b
 $ErrorActionPreference = 'Stop'
 trap { Write-Host ''; Write-Host "Something went wrong: $_" -ForegroundColor Red; Write-Host ($_.InvocationInfo.PositionMessage) -ForegroundColor DarkGray; Read-Host 'Press Enter to close' | Out-Null; exit 1 }
 $Version = 8
-$Build = '8.83'   # shown in the panel and the console: raise it with every change you hand out
+$Build = '8.84'   # shown in the panel and the console: raise it with every change you hand out
 $UpdVerUrl = 'https://evefrontierplanner.com/efp-link-version.json'; $UpdCmdUrl = 'https://evefrontierplanner.com/efp-link.cmd'
 # Updates are signed on the maker's PC (a key Windows keeps there, which can't be copied out). The Update button only
 # installs a download whose signature matches this public key, so a hacked website or repo can't push a bad copy.
@@ -180,11 +180,27 @@ function List-Heights {
 
 # ---- the ship you fly, for the website's fitter: its sections (types and joins) and modules (where each sits), all observe-only reads.
 # Kept in memory for the website (GET /ship) and saved to EFP Link\efp_ship_dump.json.
+function Ports-Keep($lp) {   # keep your ship's Section ports from a list_dock_ports reading (the connect lane), for Ship-Dump
+    try { $ps = New-Object System.Collections.ArrayList
+        foreach ($L in @(@(@($lp.data)[0]).lanes)) { if ([string]$L.kind -ne 'connect') { continue }; foreach ($p in @($L.ship_ports)) { if ($p -and $p.port -and $p.position) { [void]$ps.Add([ordered]@{ port = @($p.port); position = @($p.position); facing = [string]$p.facing }) } } }
+        if ($ps.Count) { ConvertTo-Json -Depth 6 -InputObject ([ordered]@{ when = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); ports = [object[]]$ps }) | Set-Content -LiteralPath (Join-Path $dl 'efp_ship_ports.json') -Encoding UTF8 } } catch {}
+}
 function Ship-Dump {
     $sec = Read-One 'list_sections' @{}; if (-not $sec.ok) { return @{ ok = $false; why = (Ind-Err $sec) } }
     $mod = Read-One 'list_modules' @{}; if (-not $mod.ok) { return @{ ok = $false; why = (Ind-Err $mod) } }
     $st = Read-One 'get_ship_state' @{}; $s0 = $null; try { $s0 = @($st.data)[0] } catch {}; $sd = @($sec.data)[0]; $md = @($mod.data)[0]
     $o = [ordered]@{ ok = $true; when = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); ship = $(if ($s0 -and $s0.ship_name) { [string]$s0.ship_name } else { 'My ship' }); type = $(if ($s0) { [string]$s0.type_name }); sections = @($sd.sections); modules = @($md.modules); exterior_limit = $sd.exterior_limit }
+    # the ship's free join points (Section ports: [section id, connector], position in metres from the ship's origin, y up) turn each
+    # section the right way in the fitter. The game lists them only against a Creation within 250 m, so read them now if one is near,
+    # else use the last reading (efp_ship_ports.json), keeping only ports of sections the ship still has
+    try { $near = @(Near-Objects | Where-Object { $_ -and [double]$_.distance -lt 250 -and ([string]$_.group_name -match 'Modular|Assembly|Station|Docking' -or [string]$_.category_name -eq 'Structure') -and -not (Is-Site $_) } | Sort-Object { [double]$_.distance })
+        foreach ($n in ($near | Select-Object -First 3)) { $lp = Read-One 'list_dock_ports' @{ ball_id = [string]$n.ball_id }; if ($lp.ok) { Ports-Keep $lp; break } } } catch {}
+    # no reading of our own yet: an older docking-port reading (Downloads or this folder) has them too
+    $pf = Join-Path $dl 'efp_ship_ports.json'
+    if (-not (Test-Path -LiteralPath $pf)) { foreach ($od in @((Join-Path $dl 'efp_dock_ports.json'), (Join-Path $oldDl 'efp_dock_ports.json'))) { try { if (Test-Path -LiteralPath $od) { $oj = Get-Content -LiteralPath $od -Raw -Encoding UTF8 | ConvertFrom-Json; if ($oj.ok) { Ports-Keep $oj; if (Test-Path -LiteralPath $pf) { break } } } } catch {} } }
+    $ids = @{}; foreach ($x in @($sd.sections)) { $ids[[string]$x.section_id] = 1 }
+    $pk = @(); try { $f = Join-Path $dl 'efp_ship_ports.json'; if (Test-Path -LiteralPath $f) { $pj = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json; $pk = @(@($pj.ports) | Where-Object { $_ -and $ids.ContainsKey([string]@($_.port)[0]) }) } } catch {}
+    $o.ports = $pk
     $script:shipDump = $o
     try { ConvertTo-Json -InputObject $o -Depth 12 | Set-Content -LiteralPath (Join-Path $dl 'efp_ship_dump.json') -Encoding UTF8 } catch {}
     return $o
@@ -255,6 +271,7 @@ function Dock-Walk($o, $path, $lane, $out) {
 function Dock-At($ball, $name) {
     $lp = Read-One 'list_dock_ports' @{ ball_id = [string]$ball }
     try { ConvertTo-Json -InputObject $lp -Depth 20 | Set-Content -LiteralPath (Join-Path $dl 'efp_dock_ports.json') -Encoding UTF8 } catch {}
+    if ($lp.ok) { Ports-Keep $lp }
     if (-not $lp.ok) { return @{ ok = $false; why = "the game didn't list its ports ($(Cmd-Why $lp))" } }
     $all = New-Object System.Collections.ArrayList; Dock-Walk (@($lp.data)[0]) '' '' $all
     $tried = 0; $last = ''
@@ -1246,6 +1263,7 @@ function Data-Readme {
         '  efp_star_classes.json    star colours read from the game (re-read if deleted)',
         '  efp_locus_seen.json      where a Locus caught you (Evade Locus avoids those ways)',
         '  efp_types.json           the game''s public list of item types (re-downloaded weekly if deleted)',
+        '  efp_ship_ports.json      your ship''s hull join points, read next to an assembly (the fitter turns sections by them)',
         '  efp_map_backlog.jsonl    readings made while no planner/map page was open; the map catches up and empties it',
         '',
         'Logs (safe to delete, they start again):',
