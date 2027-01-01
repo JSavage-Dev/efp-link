@@ -52,7 +52,7 @@ exit /b
 $ErrorActionPreference = 'Stop'
 trap { Write-Host ''; Write-Host "Something went wrong: $_" -ForegroundColor Red; Write-Host ($_.InvocationInfo.PositionMessage) -ForegroundColor DarkGray; Read-Host 'Press Enter to close' | Out-Null; exit 1 }
 $Version = 8
-$Build = '8.84'   # shown in the panel and the console: raise it with every change you hand out
+$Build = '8.85'   # shown in the panel and the console: raise it with every change you hand out
 $UpdVerUrl = 'https://evefrontierplanner.com/efp-link-version.json'; $UpdCmdUrl = 'https://evefrontierplanner.com/efp-link.cmd'
 # Updates are signed on the maker's PC (a key Windows keeps there, which can't be copied out). The Update button only
 # installs a download whose signature matches this public key, so a hacked website or repo can't push a bad copy.
@@ -1540,10 +1540,13 @@ public class EfpPanelForm : Form {
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool FlashWindow(IntPtr h, bool invert);
+    [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
     [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);
     protected override void WndProc(ref Message m) { if (m.Msg == 0x0312) Last = m.WParam.ToInt32(); base.WndProc(ref m); }
-    public void Through(bool on) { int ex = GetWindowLong(Handle, -20) | 0x80000; if (on) ex |= 0x20; else ex &= ~0x20; SetWindowLong(Handle, -20, ex); }
+    // a layered window (0x80000) is drawn fully transparent until it's told how opaque it is: always say so, or the panel
+    // comes back from Hide invisible and lets every click through
+    public void Through(bool on) { int ex = GetWindowLong(Handle, -20) | 0x80000; if (on) ex |= 0x20; else ex &= ~0x20; SetWindowLong(Handle, -20, ex); SetLayeredWindowAttributes(Handle, 0, (byte)Math.Round(Math.Max(0.2, Math.Min(1.0, Opacity)) * 255), 2); }
     public void Dark() { int on = 1; try { if (DwmSetWindowAttribute(Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(Handle, 19, ref on, 4); } catch { } }
     public void Flash() { FlashWindow(Handle, true); }
 }
@@ -3179,13 +3182,20 @@ function Panel-Pump {
         $k = [EfpPanelForm]::Last
         if ($k -ne 0) {
             [EfpPanelForm]::Last = 0; $f = $script:panel
-            if ($k -eq 1) { if ($f.Visible) { $f.Hide(); Say 'Panel hidden: Ctrl+Shift+O brings it back' 'DarkGray' } else { $f.Show(); $f.TopMost = $true; $f.Activate() } }
+            if ($k -eq 1) { if ($f.Visible) { $f.Hide(); Say 'Panel hidden: Ctrl+Shift+O or the EFP Link icon by the clock brings it back' 'DarkGray' } else { Panel-Bring $f } }
             elseif ($k -eq 2) { $script:through = -not $script:through; if ($f.Opacity -ge 1) { $f.Opacity = 0.99 }; $f.Through($script:through); Say $(if ($script:through) { 'Clicks pass through the panel to the game (Ctrl+Shift+L, or the EFP Link icon by the clock, to use it again)' } else { 'The panel takes clicks again' }) 'DarkGray' }
-            elseif ($k -eq 11) { $script:through = $false; $f.Through($false); $f.Show(); $f.TopMost = $true; $f.Activate() }
+            elseif ($k -eq 11) { $script:through = $false; Panel-Bring $f }
             elseif ($k -eq 12) { $script:through = $false; $f.Through($false); Say 'The panel takes clicks again' 'DarkGray' }
             elseif ($k -eq 3) { $op = @(1.0, 0.85, 0.7, 0.55); $script:alphaI = ($script:alphaI + 1) % $op.Count; $f.Opacity = $op[$script:alphaI]; if ($script:through) { $f.Through($true) } }
         }
     } catch {}
+}
+# bring the panel back: shown, not minimised, on a screen you can see, drawn solid and taking clicks, in front
+function Panel-Bring($f) {
+    try { $f.Show(); if ($f.WindowState -eq 'Minimized') { $f.WindowState = 'Normal' }
+        $on = $false; foreach ($sc in [System.Windows.Forms.Screen]::AllScreens) { if ($sc.WorkingArea.IntersectsWith($f.Bounds)) { $on = $true; break } }
+        if (-not $on) { $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $f.Location = New-Object System.Drawing.Point(($wa.Right - $f.Width), ($wa.Top + 80)) }
+        $f.Through($script:through); $f.TopMost = $false; $f.TopMost = $true; $f.BringToFront(); $f.Activate() } catch {}
 }
 function Panel-Update([switch]$Force) {
     Panel-Pump
