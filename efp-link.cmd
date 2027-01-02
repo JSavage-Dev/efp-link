@@ -52,11 +52,13 @@ exit /b
 $ErrorActionPreference = 'Stop'
 trap { Write-Host ''; Write-Host "Something went wrong: $_" -ForegroundColor Red; Write-Host ($_.InvocationInfo.PositionMessage) -ForegroundColor DarkGray; Read-Host 'Press Enter to close' | Out-Null; exit 1 }
 $Version = 8
-$Build = '8.86'   # shown in the panel and the console: raise it with every change you hand out
+$Build = '8.87'   # shown in the panel and the console: raise it with every change you hand out
 $UpdVerUrl = 'https://evefrontierplanner.com/efp-link-version.json'; $UpdCmdUrl = 'https://evefrontierplanner.com/efp-link.cmd'
 # Updates are signed on the maker's PC (a key Windows keeps there, which can't be copied out). The Update button only
 # installs a download whose signature matches this public key, so a hacked website or repo can't push a bad copy.
-$UpdPubKey = 'RUNTMSAAAABh9gQsc2uzEFb72riUPhdLkn54yGrKylrUsMZFAjttZ1CKfi3QqmRlZYpz4oYQw8/X1mgxOYUvgbilCLdQbrvo'
+# Two keys from 8.87: the new PC's (signs from 8.88 on) and the laptop's (signed up to 8.87). Either one is trusted.
+$UpdPubKeys = @('RUNTMSAAAAA3YZHKtBfjTjtJ1kcdHGT7550lmUeGo011XR2nVxG3wppXZejvIb7iEOdxRprzyy0Cg9WYVABuETCDBsnMVI3N', 'RUNTMSAAAABh9gQsc2uzEFb72riUPhdLkn54yGrKylrUsMZFAjttZ1CKfi3QqmRlZYpz4oYQw8/X1mgxOYUvgbilCLdQbrvo')
+$UpdPubKey = $UpdPubKeys[0]
 $Program = 'EFP Planner Reader'
 $PilotProgram = 'EFP Planner Pilot'; $PilotScopes = 'observe,nav,ship'   # ship: only for cast_abort (cancelling a cast)
 $PilotCmds = @('cast_plot', 'cast_commit', 'cast_abort', 'stop', 'fly_to', 'jump', 'add_waypoint', 'remove_waypoint', 'charge_torches', 'deploy_cast')   # the only things the pilot may ever send (fly_to: the last km to a gate; jump: a stargate; waypoints: a straight-line cast needs the system on your route; Torches: a laid cast when the ship lacks spare power for one to another system)
@@ -79,10 +81,10 @@ function Say($t, $c = 'Gray') { $line = "[{0}] {1}" -f (Get-Date).ToString('HH:m
 # ---- find ghostprotocol.exe (same search as the cargo helper)
 function Find-Gp {
     if ($env:EFP_GP_EXE -and (Test-Path $env:EFP_GP_EXE)) { return $env:EFP_GP_EXE }
-    $std = "$env:SystemDrive\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe"
-    if (Test-Path $std) { return $std }
+    # the launcher installs to C:\Fenris Creations\EVE Frontier now (C:\CCP\EVE Frontier before)
+    foreach ($std in @("$env:SystemDrive\Fenris Creations\EVE Frontier\stillness\bin64\ghostprotocol.exe", "$env:SystemDrive\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe")) { if (Test-Path $std) { return $std } }
     $cands = @()
-    foreach ($d in @("$env:SystemDrive\CCP", "${env:ProgramFiles}\CCP", "${env:ProgramFiles(x86)}\CCP", "$env:LOCALAPPDATA\CCP")) {
+    foreach ($d in @("$env:SystemDrive\Fenris Creations", "${env:ProgramFiles}\Fenris Creations", "$env:LOCALAPPDATA\Fenris Creations", "$env:SystemDrive\CCP", "${env:ProgramFiles}\CCP", "${env:ProgramFiles(x86)}\CCP", "$env:LOCALAPPDATA\CCP")) {
         if ($d -and (Test-Path $d)) { $cands += Get-ChildItem -Path $d -Filter ghostprotocol.exe -Recurse -ErrorAction SilentlyContinue -Depth 5 }
     }
     foreach ($s in @("${env:ProgramFiles(x86)}\Steam\steamapps\common", "${env:ProgramFiles}\Steam\steamapps\common")) {
@@ -2545,10 +2547,11 @@ function Upd-Tick {
     try { $wc = New-Object System.Net.WebClient; $wc.Headers.Add('Cache-Control', 'no-cache'); $script:updTask = $wc.DownloadStringTaskAsync([uri]($UpdVerUrl + '?t=' + [DateTime]::UtcNow.Ticks)) } catch { $script:updTask = $null }
 }
 function Upd-SigOk($bytes, $sigB64) {
-    if ($UpdPubKey -notmatch '^[A-Za-z0-9+/=]{60,}$') { return $false }
-    try { $k = [System.Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($UpdPubKey), [System.Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
-        $e = New-Object System.Security.Cryptography.ECDsaCng($k); $e.HashAlgorithm = [System.Security.Cryptography.CngAlgorithm]::Sha256
-        return [bool]$e.VerifyData($bytes, [Convert]::FromBase64String(([string]$sigB64).Trim())) } catch { return $false }
+    foreach ($pk in $UpdPubKeys) { if ($pk -notmatch '^[A-Za-z0-9+/=]{60,}$') { continue }
+        try { $k = [System.Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($pk), [System.Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+            $e = New-Object System.Security.Cryptography.ECDsaCng($k); $e.HashAlgorithm = [System.Security.Cryptography.CngAlgorithm]::Sha256
+            if ($e.VerifyData($bytes, [Convert]::FromBase64String(([string]$sigB64).Trim()))) { return $true } } catch {} }
+    return $false
 }
 function Upd-Now {
     if (-not $script:updVer) { return }

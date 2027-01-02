@@ -48,6 +48,8 @@ Get-FileHash .\efp-link.cmd -Algorithm SHA256
 
 The hash must match the one on the release.
 
+**Two signing keys.** Releases up to and including 8.87 are signed with `efp-link-public-key.txt` (the maker's old PC). From 8.88 on they are signed with `efp-link-public-key-2.txt` (the new PC). EFP Link 8.87 and later trust both, so the Update button keeps working across the switch; check a release against the key for its version.
+
 **Signature.** `efp-link.cmd.sig` is an ECDSA P-256 / SHA-256 signature over the exact bytes of `efp-link.cmd` (raw r‖s, base64). `efp-link-public-key.txt` is the public key as a Windows CNG `ECS1` blob (base64): bytes 8–40 are x, bytes 40–72 are y. EFP Link's own updater checks it this way. To check it yourself with Python:
 
 ```python
